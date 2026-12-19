@@ -1,12 +1,20 @@
 import React, { useState, useEffect } from "react";
 
+const MW_CL2 = 70.906; // g/mol available Cl2
+const MW_NH2CL = 51.48; // g/mol NH2Cl
+const MW_NAOCL = 74.442; // g/mol NaOCl
+
 const CalculationForm = () => {
   //INPUTS:
 
   const [hypoConc, setHypoConc] = useState(10);
+  const [hypoUnit, setHypoUnit] = useState("wv_cl2"); // "wv_cl2" | "ww_naocl"
+  const [specificGravity, setSpecificGravity] = useState(1.165);
+  const [chloramineBasis, setChloramineBasis] = useState("cl2"); // "cl2" | "nh2cl"
   const [reservoirVolume, setReservoirVolume] = useState(15);
   const [reservoirLevel, setReservoirLevel] = useState(50);
   const [dailyFlow, setDailyFlow] = useState(4);
+  const [incomingFreeChlorineLevel, setIncomingFreeChlorineLevel] = useState(0);
   const [incomingChloramineLevel, setIncomingChloramineLevel] = useState(1);
   const [currentFreeChlorineLevel, setCurrentFreeChlorineLevel] = useState(0);
   const [currentChloramineLevel, setCurrentChloramineLevel] = useState(0.5);
@@ -15,6 +23,7 @@ const CalculationForm = () => {
 
   //OUTPUTS:
 
+  const [validationError, setValidationError] = useState("");
   const [
     outputLitresRequiredToBreakPointReservoir,
     setOutputLitresRequiredToBreakpointReservoir,
@@ -49,6 +58,15 @@ const CalculationForm = () => {
   const handleHypoConcChange = (e) => {
     setHypoConc(Number(e.target.value));
   };
+  const handleHypoUnitChange = (e) => {
+    setHypoUnit(e.target.value);
+  };
+  const handleSpecificGravityChange = (e) => {
+    setSpecificGravity(Number(e.target.value));
+  };
+  const handleChloramineBasisChange = (e) => {
+    setChloramineBasis(e.target.value);
+  };
   const handleReservoirVolumeChange = (e) => {
     setReservoirVolume(Number(e.target.value));
   };
@@ -58,6 +76,9 @@ const CalculationForm = () => {
 
   const handleInput3Change = (e) => {
     setDailyFlow(Number(e.target.value));
+  };
+  const handleIncomingFreeChange = (e) => {
+    setIncomingFreeChlorineLevel(Number(e.target.value));
   };
   const handleInput4Change = (e) => {
     setIncomingChloramineLevel(Number(e.target.value));
@@ -76,86 +97,158 @@ const CalculationForm = () => {
   };
 
   useEffect(() => {
+    const resetOutputs = (message) => {
+      setValidationError(message);
+      setOutputLitresRequiredToBreakpointReservoir(0);
+      setOutputTimeToBreakpointReservoir(0);
+      setOutputLitresHypoToIncreaseFreeInReservoir(0);
+      setOutputTimeToIncreaseFreeInReservoir(0);
+      setOutputLitresHypoRequiredToBreakpointIncoming(0);
+      setOutputTimeToBreakpointIncoming(0);
+      setOutputLitresHypoToIncreaseFreeIncoming(0);
+      setOutputTimeToIncreaseFreeIncoming(0);
+    };
+
     const calculateOutputs = () => {
-      //NH2Cl + 2 HOCl --> NCL3 + 2H2O
+      // Ideal breakpoint oxidation of monochloramine to nitrogen gas:
+      // 2 NH2Cl + HOCl -> N2 + H2O + 3 H+ + 3 Cl-
+      // Stoichiometric requirement: 0.5 mol HOCl (equivalent to 0.5 mol Cl2) per mol NH2Cl
+      // (~7.6:1 Cl2:N mass ratio). Real-world breakpoint demand above 7.6:1 varies with
+      // organics, side reactions, and reduced species; verify with jar testing.
+
+      const inputs = [
+        hypoConc,
+        specificGravity,
+        reservoirVolume,
+        reservoirLevel,
+        dailyFlow,
+        incomingFreeChlorineLevel,
+        incomingChloramineLevel,
+        currentFreeChlorineLevel,
+        currentChloramineLevel,
+        targetFreeChlorine,
+        doseRate,
+      ];
+      if (inputs.some((v) => !Number.isFinite(v))) {
+        resetOutputs("All numeric inputs must be finite numbers.");
+        return;
+      }
+      if (hypoConc <= 0) {
+        resetOutputs("Hypochlorite concentration must be greater than 0%.");
+        return;
+      }
+      if (hypoUnit === "ww_naocl" && specificGravity <= 0) {
+        resetOutputs("Solution specific gravity must be greater than 0.");
+        return;
+      }
+      if (doseRate <= 0) {
+        resetOutputs("Dose rate must be greater than 0 L/hr.");
+        return;
+      }
+      if (
+        reservoirVolume < 0 ||
+        reservoirLevel < 0 ||
+        dailyFlow < 0 ||
+        incomingFreeChlorineLevel < 0 ||
+        incomingChloramineLevel < 0 ||
+        currentFreeChlorineLevel < 0 ||
+        currentChloramineLevel < 0 ||
+        targetFreeChlorine < 0
+      ) {
+        resetOutputs("Volumes, levels, flows, and concentrations cannot be negative.");
+        return;
+      }
+      if (reservoirLevel > 100) {
+        resetOutputs("Reservoir level cannot exceed 100%.");
+        return;
+      }
+
+      setValidationError("");
+
+      // Available chlorine basis (consistent across all breakpoint and free-Cl2 steps):
+      // - % w/v available Cl2: 10% w/v = 100 g available Cl2 / L
+      // - % w/w NaOCl: 10% w/w * SG * 1000 g/L * (MW_CL2 / MW_NAOCL) = g available Cl2 / L
+      const hypoGramsAvailCl2PerLitre =
+        hypoUnit === "ww_naocl"
+          ? (hypoConc / 100) * 1000 * specificGravity * (MW_CL2 / MW_NAOCL)
+          : (hypoConc / 100) * 1000;
+      const hypoMolesPerLitre = hypoGramsAvailCl2PerLitre / MW_CL2;
+      const chloramineMW = chloramineBasis === "nh2cl" ? MW_NH2CL : MW_CL2;
 
       // CALCULATION STEPS
 
       //STEP 1: Moles of chloramine in reservoir
 
-      let currentVolume = reservoirVolume * (reservoirLevel / 100);
-      let currentChloramineLevelInGrams = currentChloramineLevel / 1000;
-      let currentLitres = currentVolume * 1000000;
-      let numberOfMolesChloraminePerLitre =
-        currentChloramineLevelInGrams / 51.48; //n = m / mw
-      let numberOfMolesChloramineTotal =
+      const currentVolume = reservoirVolume * (reservoirLevel / 100);
+      const currentChloramineLevelInGrams = currentChloramineLevel / 1000;
+      const currentLitres = currentVolume * 1000000;
+      const numberOfMolesChloraminePerLitre =
+        currentChloramineLevelInGrams / chloramineMW; //n = m / mw
+      const numberOfMolesChloramineTotal =
         numberOfMolesChloraminePerLitre * currentLitres;
 
-      //STEP 2: Moles of free chlorine required to breakpoint reservoir
+      //STEP 2: Moles of free chlorine (as Cl2/HOCl eq.) required to breakpoint reservoir
 
-      let numberOfMolesFreeToBreakpoint = numberOfMolesChloramineTotal; // REMOVED '/2'
+      const numberOfMolesFreeToBreakpoint = numberOfMolesChloramineTotal / 2;
 
       //STEP 3: Volume of hypochlorite required to breakpoint reservoir
 
-      let hypoConcDecimal = hypoConc / 100;
-      let hypoGramsPerLitre = hypoConcDecimal * 1000;
-      let hypoMolesPerLitre = hypoGramsPerLitre / 52.46;
-      let litresHypoRequiredToBreakpoint =
+      const litresHypoRequiredToBreakpoint =
         numberOfMolesFreeToBreakpoint / hypoMolesPerLitre;
 
       //STEP 4: Time required to reach breakpoint
 
-      let timeToBreakpoint = litresHypoRequiredToBreakpoint / doseRate;
+      const timeToBreakpoint = litresHypoRequiredToBreakpoint / doseRate;
 
       //STEP 5: Moles of incoming Chloramine per day
 
-      let IncomingChloramineInGrams = incomingChloramineLevel / 1000;
-      let incomingLitres = dailyFlow * 1000000;
-      let numberOfMolesChloraminePerLitreIncoming =
-        IncomingChloramineInGrams / 51.48; //n = m / mw
-      let numberOfMolesChloramineTotalIncoming =
+      const IncomingChloramineInGrams = incomingChloramineLevel / 1000;
+      const incomingLitres = dailyFlow * 1000000;
+      const numberOfMolesChloraminePerLitreIncoming =
+        IncomingChloramineInGrams / chloramineMW; //n = m / mw
+      const numberOfMolesChloramineTotalIncoming =
         numberOfMolesChloraminePerLitreIncoming * incomingLitres;
 
       //STEP 6: Moles of free chlorine required to breakpoint incoming
 
-      let numberOfMolesFreeToBreakpointIncoming =
-        numberOfMolesChloramineTotalIncoming; // REMOVED '/2'
+      const numberOfMolesFreeToBreakpointIncoming =
+        numberOfMolesChloramineTotalIncoming / 2;
 
       //STEP 7: Volume of hypochlorite required to breakpoint incoming
 
-      let litresHypoRequiredToBreakpointIncoming =
+      const litresHypoRequiredToBreakpointIncoming =
         numberOfMolesFreeToBreakpointIncoming / hypoMolesPerLitre;
 
       //STEP 8: Time required to breakpoint incoming
 
-      let timeToBreakpointIncoming =
+      const timeToBreakpointIncoming =
         litresHypoRequiredToBreakpointIncoming / doseRate;
 
-      //STEP 9: Volume of hypo required to achive free target in Reservoir after breakpoint has been acheieved
+      //STEP 9: Volume of hypo required to achieve free target in Reservoir after breakpoint
 
-      let currentFreeInGrams = currentFreeChlorineLevel / 1000;
+      const currentFreeInGrams = currentFreeChlorineLevel / 1000;
+      const targetFreeInGrams = targetFreeChlorine / 1000;
+      const gramsFreeChlorineToIncreaseFreeInReservoir =
+        Math.max(0, targetFreeInGrams - currentFreeInGrams) * currentLitres;
+      const litresHypoToIncreaseFreeInReservoir =
+        gramsFreeChlorineToIncreaseFreeInReservoir / hypoGramsAvailCl2PerLitre;
 
-      let targetFreeInGrams = targetFreeChlorine / 1000;
-      let gramsFreeChlorineToIncreaseFreeInReservoir =
-        (targetFreeInGrams - currentFreeInGrams) * currentLitres;
-      let litresHypoToIncreaseFreeInReservoir =
-        gramsFreeChlorineToIncreaseFreeInReservoir / hypoGramsPerLitre;
+      //STEP 10: Time required to achieve free target in Reservoir after breakpoint
 
-      //STEP 10: Time required to acheive free target in Reservoir after breakpoint has been achieved
-
-      let timeToIncreaseFreeInReservoir =
+      const timeToIncreaseFreeInReservoir =
         litresHypoToIncreaseFreeInReservoir / doseRate;
 
-      //STEP 11: Volume of hypo to acheive free target in daily flow after breakpointing
+      //STEP 11: Volume of hypo to achieve free target in daily flow after breakpointing
 
-      let gramsFreeChlorineToIncreaseFreeIncoming =
-        targetFreeInGrams * incomingLitres;
-      let litresHypoToIncreaseFreeIncoming =
-        gramsFreeChlorineToIncreaseFreeIncoming / hypoGramsPerLitre;
+      const incomingFreeInGrams = incomingFreeChlorineLevel / 1000;
+      const gramsFreeChlorineToIncreaseFreeIncoming =
+        Math.max(0, targetFreeInGrams - incomingFreeInGrams) * incomingLitres;
+      const litresHypoToIncreaseFreeIncoming =
+        gramsFreeChlorineToIncreaseFreeIncoming / hypoGramsAvailCl2PerLitre;
 
-      //STEP 12: Time required to acheive free target in daily flow after breakpointing
+      //STEP 12: Time required to achieve free target in daily flow after breakpointing
 
-      let timeToIncreaseFreeIncoming =
+      const timeToIncreaseFreeIncoming =
         litresHypoToIncreaseFreeIncoming / doseRate;
 
       //SET OUTPUTS:
@@ -184,18 +277,30 @@ const CalculationForm = () => {
     calculateOutputs(); // Call the calculation function initially
 
     // Call the calculation function whenever the inputs change
-    // Use the same dependencies as the inputs that affect the calculation
   }, [
     hypoConc,
+    hypoUnit,
+    specificGravity,
+    chloramineBasis,
     reservoirVolume,
     reservoirLevel,
     dailyFlow,
+    incomingFreeChlorineLevel,
     incomingChloramineLevel,
     currentFreeChlorineLevel,
     currentChloramineLevel,
     targetFreeChlorine,
     doseRate,
   ]);
+
+  const chloramineUnitLabel =
+    chloramineBasis === "nh2cl" ? "mg/L as NH₂Cl" : "mg/L as Cl₂";
+  const totalDailyHours =
+    outputTimeToBreakpointIncoming + outputTimeToIncreaseFreeIncoming;
+  const totalCombinedHours =
+    outputTimeToBreakpointReservoir +
+    outputTimeToIncreaseFreeInReservoir +
+    totalDailyHours;
 
   return (
     <div className="app-container">
@@ -205,17 +310,51 @@ const CalculationForm = () => {
           //onSubmit={handleSubmit}
         >
           <label>
-            Hypochlorite Concentration (%):
+            Hypochlorite Concentration Basis:
+            <select value={hypoUnit} onChange={handleHypoUnitChange}>
+              <option value="wv_cl2">% w/v available Cl₂</option>
+              <option value="ww_naocl">% w/w NaOCl</option>
+            </select>
+          </label>
+          <label>
+            Hypochlorite Concentration (
+            {hypoUnit === "ww_naocl" ? "% w/w NaOCl" : "% w/v available Cl₂"}):
             <input
               type="number"
+              min="0"
+              step="any"
               value={hypoConc}
               onChange={handleHypoConcChange}
             />
+          </label>
+          {hypoUnit === "ww_naocl" && (
+            <label>
+              Solution Specific Gravity (SG):
+              <input
+                type="number"
+                min="0"
+                step="0.001"
+                value={specificGravity}
+                onChange={handleSpecificGravityChange}
+              />
+            </label>
+          )}
+          <label>
+            Chloramine Measurement Basis:
+            <select
+              value={chloramineBasis}
+              onChange={handleChloramineBasisChange}
+            >
+              <option value="cl2">mg/L as Cl₂ (DPD meter)</option>
+              <option value="nh2cl">mg/L as NH₂Cl</option>
+            </select>
           </label>
           <label>
             Reservoir Capacity (ML):
             <input
               type="number"
+              min="0"
+              step="any"
               value={reservoirVolume}
               onChange={handleReservoirVolumeChange}
             />
@@ -224,6 +363,9 @@ const CalculationForm = () => {
             Reservoir Level (%):
             <input
               type="number"
+              min="0"
+              max="100"
+              step="any"
               value={reservoirLevel}
               onChange={handleReservoirLevelChange}
             />
@@ -233,42 +375,63 @@ const CalculationForm = () => {
             Daily Flow (ML):
             <input
               type="number"
+              min="0"
+              step="any"
               value={dailyFlow}
               onChange={handleInput3Change}
             />
           </label>
 
           <label>
-            Incoming Chloramine Level (mg/L):
+            Incoming Free Chlorine Level (mg/L as Cl₂):
             <input
               type="number"
+              min="0"
+              step="any"
+              value={incomingFreeChlorineLevel}
+              onChange={handleIncomingFreeChange}
+            />
+          </label>
+
+          <label>
+            Incoming Chloramine Level ({chloramineUnitLabel}):
+            <input
+              type="number"
+              min="0"
+              step="any"
               value={incomingChloramineLevel}
               onChange={handleInput4Change}
             />
           </label>
 
           <label>
-            Current Free Chlorine Level (mg/L):
+            Current Free Chlorine Level (mg/L as Cl₂):
             <input
               type="number"
+              min="0"
+              step="any"
               value={currentFreeChlorineLevel}
               onChange={handleInput5Change}
             />
           </label>
 
           <label>
-            Current Chloramine Level (mg/L):
+            Current Chloramine Level ({chloramineUnitLabel}):
             <input
               type="number"
+              min="0"
+              step="any"
               value={currentChloramineLevel}
               onChange={handleInput6Change}
             />
           </label>
 
           <label>
-            Target Free Chlorine (mg/L):
+            Target Free Chlorine (mg/L as Cl₂):
             <input
               type="number"
+              min="0"
+              step="any"
               value={targetFreeChlorine}
               onChange={handleInput7Change}
             />
@@ -278,6 +441,8 @@ const CalculationForm = () => {
             Dose Rate (L/hr):
             <input
               type="number"
+              min="0"
+              step="any"
               value={doseRate}
               onChange={handleInput8Change}
             />
@@ -286,6 +451,34 @@ const CalculationForm = () => {
       </div>
 
       <div className="outputs-container">
+        {validationError && (
+          <div className="info" role="alert" style={{ color: "#b91c1c" }}>
+            <strong>Input error:</strong> {validationError}
+          </div>
+        )}
+        {!validationError && totalDailyHours > 24 && (
+          <div className="info" role="alert" style={{ color: "#b45309" }}>
+            <strong>Pump capacity warning:</strong> Daily inflow dosing alone
+            requires {totalDailyHours.toFixed(1)} Hrs (&gt; 24 Hrs/day).
+            Increase the dose rate or pump capacity.
+          </div>
+        )}
+        {!validationError &&
+          totalDailyHours <= 24 &&
+          totalCombinedHours > 24 && (
+            <div className="info" role="alert" style={{ color: "#b45309" }}>
+              <strong>Pump capacity warning:</strong> Combined reservoir + daily
+              inflow dosing requires {totalCombinedHours.toFixed(1)} Hrs (&gt;
+              24 Hrs). Increase pump rate or stage reservoir breakpointing over
+              multiple days.
+            </div>
+          )}
+        <div className="info">
+          Note: Breakpoint calculation uses ideal stoichiometry (0.5 mol HOCl
+          per mol NH₂Cl, ~7.6:1 Cl₂:N mass ratio). Real-world breakpoint demand
+          above 7.6:1 varies with organics and water quality; verify with grab
+          samples or jar testing.
+        </div>
         <div className="outputs-section">
           <h3>
             To breakpoint <span>reservoir</span> and achieve target free
